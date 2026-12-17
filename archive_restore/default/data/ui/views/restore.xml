@@ -1,6 +1,11 @@
 <form version="1.1" theme="light">
   <label>Restore</label>
-  <description>Pick index(es) and a time range, press Submit to preview the archived buckets, then tick the confirmation and Submit again to restore them into each index's thaweddb.</description>
+  <description>Choose indexes, a time range and an action, then press Submit: Preview shows what would happen to each bucket and changes nothing, while Restore copies, checks and rebuilds the buckets into each index's thaweddb. After a restore the action goes back to Preview, so pressing Submit again or reloading the page never restores a second time.</description>
+  <init>
+    <!-- Nothing restores on page load, whatever the URL carries: the action needs a Submit. -->
+    <unset token="action"></unset>
+    <set token="form.action">preview</set>
+  </init>
   <fieldset submitButton="true" autoRun="false">
     <input type="multiselect" token="index" searchWhenChanged="false">
       <label>Index</label>
@@ -8,7 +13,7 @@
       <fieldForValue>index</fieldForValue>
       <delimiter>,</delimiter>
       <search>
-        <query>| archivelist | fields index</query>
+        <query>| archivelist names_only=t</query>
       </search>
     </input>
     <input type="time" token="tr" searchWhenChanged="false">
@@ -18,9 +23,11 @@
         <latest>@d</latest>
       </default>
     </input>
-    <input type="checkbox" token="confirm" searchWhenChanged="false">
-      <label>Restore</label>
-      <choice value="yes">Restore the buckets listed below</choice>
+    <input type="radio" token="action" searchWhenChanged="false">
+      <label>Action</label>
+      <choice value="preview">Preview – show what would happen, change nothing</choice>
+      <choice value="restore">Restore – copy and rebuild buckets into thaweddb</choice>
+      <default>preview</default>
     </input>
   </fieldset>
   <search id="preview" depends="$index$">
@@ -28,13 +35,48 @@
     <earliest>$tr.earliest$</earliest>
     <latest>$tr.latest$</latest>
   </search>
+  <!--
+    Run router. It runs on Submit (it uses every submitted input) and hands the results
+    search one consistent set of run_* tokens. The results search never reads index, tr or
+    action itself, so a Submit with a new index can never start a run in the previous mode.
+    run_go is unset first and set last: while it is unset the results search cannot start, so
+    it starts with all run_* tokens of this Submit. The time range is resolved here to epoch
+    seconds (all time: 0 to now), so every copy of the results search that Splunk may dispatch
+    carries the same range, and archiverestore recognises them as one request.
+  -->
+  <search id="run">
+    <query>| makeresults
+| addinfo
+| eval idx=$index|s$, dry_run=if($action|s$=="restore", "f", "t"), title=if(dry_run=="f", "Restore results (real run: buckets copied and rebuilt into thaweddb)", "Preview results (dry run: nothing was changed)"), e=floor(info_min_time), l=if(match(tostring(info_max_time), "^[0-9.]+$$"), ceil(info_max_time), now())
+| table idx dry_run title e l</query>
+    <earliest>$tr.earliest$</earliest>
+    <latest>$tr.latest$</latest>
+    <done>
+      <unset token="run_go"></unset>
+      <set token="run_dry">$result.dry_run$</set>
+      <set token="run_title">$result.title$</set>
+      <set token="run_index">$result.idx$</set>
+      <set token="run_earliest">$result.e$</set>
+      <set token="run_latest">$result.l$</set>
+      <set token="run_go">1</set>
+    </done>
+  </search>
   <row>
     <panel>
       <title>Archive overview (all time)</title>
+      <input type="radio" token="sizes" searchWhenChanged="true">
+        <label>Sizes (reads every archived bucket; slow on a large archive)</label>
+        <choice value="f">Hide</choice>
+        <choice value="t">Show</choice>
+        <default>f</default>
+      </input>
+      <html>
+        <p>Fast summary from directory names. For exact bucket counts and sizes, choose <b>Sizes: Show</b>.</p>
+      </html>
       <table>
         <search>
-          <query>| archivelist
-| eval earliest=strftime(earliest, "%F %T"), latest=strftime(latest, "%F %T"), GB=round(bytes/1024/1024/1024, 2)
+          <query>| archivelist sizes=$sizes$
+| eval earliest=strftime(earliest, "%F %T"), latest=strftime(latest, "%F %T"), GB=if(isnull(bytes), null(), round(bytes/1024/1024/1024, 2))
 | table index buckets earliest latest GB</query>
         </search>
         <option name="count">10</option>
@@ -44,7 +86,7 @@
       <title>Selection</title>
       <table>
         <search base="preview">
-          <query>| stats count AS buckets, sum(bytes) AS bytes, count(eval(state="thawed")) AS already_thawed, count(eval(state="index_missing")) AS index_missing BY index
+          <query>| stats count(eval(state!="invalid")) AS buckets, sum(bytes) AS bytes, count(eval(state="thawed")) AS already_thawed, count(eval(state="conflict")) AS conflict, count(eval(state="archived" AND has_l2hash=0)) AS no_l2hash, count(eval(state="index_missing")) AS index_missing, count(eval(state="invalid")) AS invalid BY index
 | eval GB=round(bytes/1024/1024/1024, 2) | fields - bytes</query>
         </search>
       </table>
@@ -56,46 +98,50 @@
       <table>
         <search base="preview">
           <query>| eval earliest=strftime(earliest, "%F %T"), latest=strftime(latest, "%F %T"), MB=round(bytes/1024/1024, 1)
-| table index bucket earliest latest MB has_l2hash state</query>
+| table index bucket earliest latest MB has_l2hash state reason</query>
         </search>
         <option name="count">20</option>
         <format type="color" field="state">
-          <colorPalette type="map">{"thawed":#53A051,"archived":#006D9C,"index_missing":#DC4E41}</colorPalette>
+          <colorPalette type="map">{"thawed":#53A051,"archived":#006D9C,"conflict":#DC4E41,"index_missing":#DC4E41,"invalid":#F1813F}</colorPalette>
         </format>
       </table>
     </panel>
   </row>
-  <row depends="$confirm$">
+  <!--
+    Visible while run_go is set, which nothing unsets after a run: the table of the last run
+    stays on screen. Its title says which mode ran.
+  -->
+  <row depends="$run_go$">
     <panel>
-      <title>Restore results</title>
+      <title>$run_title$</title>
       <table>
         <!-- depends on the search itself: a hidden row alone does not stop its search running -->
-        <search depends="$confirm$">
-          <query>| archiverestore index=$index|s$
+        <search depends="$run_go$">
+          <query>| archiverestore index=$run_index|s$ dry_run=$run_dry$
 | eval earliest=strftime(earliest, "%F %T"), latest=strftime(latest, "%F %T"), MB=round(bytes/1024/1024, 1)
 | table index bucket status earliest latest MB duration_ms reason</query>
-          <earliest>$tr.earliest$</earliest>
-          <latest>$tr.latest$</latest>
+          <earliest>$run_earliest$</earliest>
+          <latest>$run_latest$</latest>
+          <!--
+            The radio goes back to Preview (form.action only). The submitted action is left as
+            it was, so this run's results are not replaced; the next Submit sends Preview.
+          -->
           <done>
-            <unset token="confirm"></unset>
-            <unset token="form.confirm"></unset>
+            <set token="form.action">preview</set>
           </done>
           <error>
-            <unset token="confirm"></unset>
-            <unset token="form.confirm"></unset>
+            <set token="form.action">preview</set>
           </error>
           <fail>
-            <unset token="confirm"></unset>
-            <unset token="form.confirm"></unset>
+            <set token="form.action">preview</set>
           </fail>
           <cancelled>
-            <unset token="confirm"></unset>
-            <unset token="form.confirm"></unset>
+            <set token="form.action">preview</set>
           </cancelled>
         </search>
         <option name="count">50</option>
         <format type="color" field="status">
-          <colorPalette type="map">{"restored":#53A051,"skipped":#708794,"failed":#DC4E41}</colorPalette>
+          <colorPalette type="map">{"restored":#53A051,"restored_unverified":#F8BE34,"would_restore":#006D9C,"skipped":#708794,"no_buckets":#708794,"invalid":#F1813F,"failed":#DC4E41}</colorPalette>
         </format>
       </table>
     </panel>

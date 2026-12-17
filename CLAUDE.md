@@ -8,7 +8,7 @@ It is published on Splunkbase as "Archive Restore for Splunk".
 
 - `archive_restore/` is the app, and exactly what ships. Its logic is in
   `bin/archive_restore/`:
-  - `buckets`, `config`, `ops` are pure
+  - `buckets`, `config`, `ops`, `log` have no Splunk SDK or REST imports
   - `actions` holds the flows
   - `splunk_ctx` talks to splunkd over REST
   - `local_ctx` reads config with btool
@@ -21,7 +21,9 @@ It is published on Splunkbase as "Archive Restore for Splunk".
   an output cap.
 - Fail closed. Validate index names, bucket names and paths (`buckets.safe_child`), and never
   follow symlinks.
-- Never modify the archive. Write only inside an index's thaweddb.
+- Never modify the archive. Write bucket data only inside an index's thaweddb. The only other
+  writes are the run lock and request state under `$SPLUNK_HOME/var/run/splunk/` and
+  `archive_restore.log`.
 - No Splunk restart and no index-refresh REST calls (ADR 0001).
 - The UI and CLI share `actions`, the run lock and `archive_restore.log`. New behaviour goes
   into `actions` or `ops`, not into a front end.

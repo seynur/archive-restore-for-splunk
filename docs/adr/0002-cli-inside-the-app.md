@@ -24,8 +24,8 @@ the same job.
   are logged as `user=cli:<os user>` to the same `archive_restore.log`, so the History view
   shows them.
 - **Restore and delete are dry runs by default.** Without `--yes`, they print the
-  `would_restore` or `would_delete` rows and exit with 3. This mirrors the dashboard's
-  preview-then-confirm step.
+  `would_restore` or `would_delete` rows and exit with 3. This mirrors the dashboards'
+  default *Preview* action.
 - **The lock and safety limits are shared.** A UI run and a CLI run can never overlap, and the
   same caps, space check and timeouts apply to both.
 

@@ -38,4 +38,24 @@
       </table>
     </panel>
   </row>
+  <row>
+    <panel>
+      <title>Warnings</title>
+      <html>
+        <p><b>restored_unverified</b>: restored without an integrity check (no l2Hash file). <b>invalid</b>: an archive entry that looks like a bucket but cannot be restored; it never is.</p>
+      </html>
+      <table>
+        <search>
+          <query>index=_internal source=*archive_restore.log* status IN ("restored_unverified", "invalid")
+| table _time user action index bucket status reason
+| sort - _time</query>
+          <earliest>$tr.earliest$</earliest>
+          <latest>$tr.latest$</latest>
+        </search>
+        <format type="color" field="status">
+          <colorPalette type="map">{"restored_unverified":#F8BE34,"invalid":#F1813F}</colorPalette>
+        </format>
+      </table>
+    </panel>
+  </row>
 </form>

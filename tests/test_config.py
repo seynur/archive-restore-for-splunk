@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from archive_restore.config import ConfigError, parse_settings
+from archive_restore.config import ConfigError, MinFree, parse_min_free, parse_settings
 
 
 def test_defaults():
@@ -44,3 +44,36 @@ def test_overrides():
 def test_invalid_fails_closed(raw):
     with pytest.raises(ConfigError):
         parse_settings(raw)
+
+
+@pytest.mark.parametrize(
+    "raw,mb,percent",
+    [
+        ("5000", 5000, None),
+        (" 0 ", 0, None),
+        ("10%", None, 10.0),
+        ("2.5 %", None, 2.5),
+        ("", 5000, None),
+    ],
+)
+def test_parse_min_free(raw, mb, percent):
+    m = parse_min_free(raw)
+    assert (m.mb, m.percent) == (mb, percent)
+
+
+@pytest.mark.parametrize("raw", ["x", "-1", "100%", "-5%", "10GB"])
+def test_parse_min_free_rejects(raw):
+    with pytest.raises(ConfigError):
+        parse_min_free(raw)
+
+
+def test_min_free_bytes():
+    assert MinFree(mb=2).bytes_for(10**12) == 2 * 1024 * 1024
+    assert MinFree(percent=10.0).bytes_for(5000) == 500
+
+
+def test_unknown_settings_are_ignored():
+    # Only the documented settings are read; nothing else in local/archive_restore.conf can
+    # change what a run does.
+    s = parse_settings({"archive_root": "/a", "some_unknown_setting": "true"})
+    assert s == parse_settings({"archive_root": "/a"})
