@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Mapping
+from typing import Mapping, Optional
 
 TRUE = {"1", "true", "t", "yes", "y", "on"}
 FALSE = {"0", "false", "f", "no", "n", "off"}
@@ -23,6 +23,47 @@ class Settings:
     rebuild_timeout: int = 3600
     integrity_timeout: int = 3600
     check_integrity: bool = True
+
+
+DEFAULT_MIN_FREE_SPACE = "5000"  # server.conf [diskUsage] default, in MB
+
+
+@dataclass(frozen=True)
+class MinFree:
+    """server.conf [diskUsage] minFreeSpace: Splunk stops indexing below it on a partition.
+
+    Either megabytes or a percentage of the partition's size.
+    """
+
+    mb: Optional[int] = None
+    percent: Optional[float] = None
+
+    def bytes_for(self, total: int) -> int:
+        if self.percent is not None:
+            return int(total * self.percent / 100)
+        return (self.mb or 0) * 1024 * 1024
+
+    def __str__(self) -> str:
+        return "%s%%" % self.percent if self.percent is not None else "%d MB" % (self.mb or 0)
+
+
+def parse_min_free(raw: Optional[str]) -> MinFree:
+    """Parse minFreeSpace (`<MB>` or `<n>%`); empty means Splunk's default. Fails closed."""
+    value = str(raw or "").strip() or DEFAULT_MIN_FREE_SPACE
+    try:
+        if value.endswith("%"):
+            pct = float(value[:-1].strip())
+            if not 0 <= pct < 100:
+                raise ValueError(value)
+            return MinFree(percent=pct)
+        mb = int(value)
+        if mb < 0:
+            raise ValueError(value)
+        return MinFree(mb=mb)
+    except ValueError:
+        raise ConfigError(
+            "server.conf [diskUsage] minFreeSpace must be MB or a percentage, got %r" % value
+        ) from None
 
 
 def _positive_int(raw: Mapping[str, str], key: str, default: int) -> int:

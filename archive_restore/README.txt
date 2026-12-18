@@ -18,22 +18,36 @@ Setup
          archive_root = /mnt/frozen_archive
      The other settings (caps, timeouts, space_factor, check_integrity) are described in
      README/archive_restore.conf.spec.
+     A later edit of local/archive_restore.conf takes effect for the dashboards and search
+     commands only after a reload of that file or a restart; the CLI (btool) sees it at once.
+     Reload without a restart, as an admin (curl asks for the password):
+         curl -k -u admin -X POST \
+           https://localhost:8089/servicesNS/nobody/archive_restore/configs/conf-archive_restore/_reload
   2. Give the archive_restore_admin role to the restore operators. admin already has the
      archive_restore capability.
 
 Use
-  * Dashboards: Restore (preview, then confirm), Restored data (thawed buckets, delete) and
-    History.
+  * Dashboards: Restore (Action: Preview, then Restore), Restored data (thawed buckets;
+    Action: Preview, then Delete) and History.
   * Search commands: | archivelist, | archiverestore index=<a,b> [dry_run=t],
-    | archivedelete index=<a> bucket=<name>|*
+    | archivedelete index=<a> bucket=<name>|* [confirm=t]
   * Command line, run on the instance as the splunk OS user:
         $SPLUNK_HOME/bin/splunk cmd python3 \
           $SPLUNK_HOME/etc/apps/archive_restore/bin/archive_restore_cli.py --help
 
 Safety
-  * Each run is capped by bucket count and by bytes, and checks free space before it starts.
+  * Each run is capped by bucket count and by bytes, and checks free space (keeping
+    server.conf minFreeSpace) before it starts. A bucket whose bucket ID is already in use
+    fails alone; the others are restored.
   * Only one run at a time.
-  * Every bucket is copied, integrity-checked when an l2hash exists, rebuilt and then moved
+  * Buckets without an l2Hash file are restored but marked restored_unverified.
+  * Deleting thawed data previews first and needs the Delete action (confirm=t); "*" is
+    refused for all time.
+  * Archive entries that look like buckets but cannot be restored (bad name, newest < oldest,
+    no journal) are reported as invalid and never restored.
+  * Refused on cluster peers, search heads (SHC members too) and cluster managers: indexer clusters are not
+    supported.
+  * Every bucket is copied, integrity-checked when it has an l2Hash file, rebuilt and then moved
     into place in a single rename. A failed bucket is cleaned up.
   * The archive itself is never modified.
 
