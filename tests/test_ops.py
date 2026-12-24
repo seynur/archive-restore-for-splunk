@@ -52,12 +52,39 @@ def test_run_timeout_kills_whole_group(splunk_home, monkeypatch):
     assert rc == ops.TIMEOUT_RC and time.time() - start < 10
 
 
-def _group_gone(pgid, wait=5.0):
-    deadline = time.time() + wait
-    while time.time() < deadline:
+def _live_in_group(pgid):
+    """True while a process of the group is alive. A zombie is dead, so it does not count.
+
+    run() reaps its own child, but a killed grandchild is reparented to PID 1. In a container
+    whose PID 1 never reaps (GitHub Actions starts job containers with `tail -f /dev/null`) it
+    stays a zombie in the group, and killpg(pgid, 0) still finds it. On Linux, read each
+    process's state from /proc; elsewhere PID 1 (launchd) reaps, so killpg is enough.
+    """
+    if not os.path.isdir("/proc/self"):
         try:
             os.killpg(pgid, 0)
         except ProcessLookupError:
+            return False
+        return True
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit():
+            continue
+        try:
+            with open("/proc/%s/stat" % entry) as fh:
+                stat = fh.read()
+        except OSError:
+            continue  # exited meanwhile
+        # "pid (comm) state ppid pgrp ...": comm may hold spaces, so split after the last ')'.
+        fields = stat[stat.rindex(")") + 2 :].split()
+        if int(fields[2]) == pgid and fields[0] not in ("Z", "X"):
+            return True
+    return False
+
+
+def _group_gone(pgid, wait=5.0):
+    deadline = time.time() + wait
+    while time.time() < deadline:
+        if not _live_in_group(pgid):
             return True
         time.sleep(0.05)
     return False
