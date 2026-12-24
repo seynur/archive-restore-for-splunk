@@ -5,9 +5,12 @@ Restores frozen (archived) Splunk buckets from a locally mounted archive into an
 thaweddb, for the indexes and dates you choose. The data becomes searchable again without a
 restart. You can also remove thawed data and review every action in the History view.
 
+Full documentation: https://github.com/seynur/archive-restore-for-splunk#readme
+
 Requirements
-  * Splunk Enterprise on one instance (standalone or an all-in-one restore box). Splunk Cloud
-    and indexer clusters are not supported.
+  * Splunk Enterprise 9.x on Linux (verified on 9.4 and 9.4.8), on one instance: a standalone
+    server or an all-in-one restore box. Splunk Cloud, indexer clusters, search head clusters
+    and Windows are not supported.
   * The archive mounted on that instance and readable by the splunk OS user, laid out as
     <archive_root>/<index>/<bucket>/rawdata/journal.*  (coldToFrozenDir layout).
   * Each restored index must exist on the instance under the same name.
@@ -25,6 +28,7 @@ Setup
            https://localhost:8089/servicesNS/nobody/archive_restore/configs/conf-archive_restore/_reload
   2. Give the archive_restore_admin role to the restore operators. admin already has the
      archive_restore capability.
+  3. Make sure the splunk OS user can read archive_root and write each index's thaweddb.
 
 Use
   * Dashboards: Restore (Action: Preview, then Restore), Restored data (thawed buckets;
@@ -45,11 +49,13 @@ Safety
     refused for all time.
   * Archive entries that look like buckets but cannot be restored (bad name, newest < oldest,
     no journal) are reported as invalid and never restored.
-  * Refused on cluster peers, search heads (SHC members too) and cluster managers: indexer clusters are not
-    supported.
-  * Every bucket is copied, integrity-checked when it has an l2Hash file, rebuilt and then moved
-    into place in a single rename. A failed bucket is cleaned up.
+  * Refused on cluster peers, search heads (SHC members too) and cluster managers: indexer
+    clusters are not supported.
+  * Every bucket is copied, integrity-checked when it has an l2Hash file, rebuilt and then
+    moved into place in a single rename. A failed bucket is cleaned up.
   * The archive itself is never modified.
+  * Every action is logged with the user to $SPLUNK_HOME/var/log/splunk/archive_restore.log
+    (index=_internal).
 
-Support and source: https://github.com/seynur/archive-restore-for-splunk
+Support: https://github.com/seynur/archive-restore-for-splunk/issues
 License: MIT (see LICENSE)

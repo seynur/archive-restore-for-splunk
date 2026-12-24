@@ -211,4 +211,4 @@ whole run; one bad bucket blocked a range of good ones, with nothing gained.
 ## Done when
 
 - `make check` green (ruff + pytest), `make appinspect` has no failures.
-- Manual e2e checklist in the README passes on a Splunk 9.x container.
+- Manual e2e checklist in `docs/DEVELOPMENT.md` passes on a Splunk 9.x container.

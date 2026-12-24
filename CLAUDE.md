@@ -12,7 +12,7 @@ It is published on Splunkbase as "Archive Restore for Splunk".
   - `actions` holds the flows
   - `splunk_ctx` talks to splunkd over REST
   - `local_ctx` reads config with btool
-- The rest of the repo is dev-only and never ships: `tests/`, `docs/specs/`, `docs/adr/`,
+- The rest of the repo is dev-only and never ships: `tests/`, `docs/`, `scripts/`,
   `Makefile`, `ruff.toml`.
 
 ## Hard rules
@@ -43,5 +43,8 @@ make appinspect  # package + splunk-appinspect --mode precert (0 failures requir
 
 - SPECs are in `docs/specs/` and ADRs in `docs/adr/`. Working notes go in `notes/`, which is
   gitignored.
+- `README.md` is the user guide and the Splunkbase listing: keep it for operators, with
+  absolute links. Dev notes and the manual end-to-end checklist are in `docs/DEVELOPMENT.md`;
+  the release steps (`make bump`, `make release`, Splunkbase upload) in `docs/RELEASE.md`.
 - Workflow: seynur-skills `standards/ai-assisted-workflows.md`. Use the `splunk-review` and
   `splunk-security` skills for changes to this repo.

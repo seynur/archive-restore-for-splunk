@@ -1,0 +1,53 @@
+{
+  "schemaVersion": "2.0.0",
+  "info": {
+    "title": "Archive Restore for Splunk",
+    "id": {
+      "group": null,
+      "name": "archive_restore",
+      "version": "0.1.0"
+    },
+    "author": [
+      {
+        "name": "Seynur",
+        "email": null,
+        "company": "Seynur Bilgi Teknolojileri"
+      }
+    ],
+    "releaseDate": null,
+    "description": "Restore frozen (archived) Splunk buckets from a mounted archive: preview, thaw into an index's thaweddb for chosen indexes and dates, remove thawed data, and review the history.",
+    "classification": {
+      "intendedAudience": null,
+      "categories": [],
+      "developmentStatus": null
+    },
+    "commonInformationModels": null,
+    "license": {
+      "name": "MIT",
+      "text": "LICENSE",
+      "uri": "https://opensource.org/licenses/MIT"
+    },
+    "privacyPolicy": {
+      "name": null,
+      "text": null,
+      "uri": null
+    },
+    "releaseNotes": {
+      "name": "CHANGELOG",
+      "text": null,
+      "uri": "https://github.com/seynur/archive-restore-for-splunk/blob/main/CHANGELOG.md"
+    }
+  },
+  "dependencies": null,
+  "tasks": null,
+  "inputGroups": null,
+  "incompatibleApps": null,
+  "platformRequirements": null,
+  "supportedDeployments": [
+    "_standalone"
+  ],
+  "targetWorkloads": [
+    "_search_heads",
+    "_indexers"
+  ]
+}

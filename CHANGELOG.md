@@ -74,6 +74,14 @@ Changes from the restore-flow review and end-to-end tests on Splunk 9.4.8.
   rejections*.
 - README: how to reload `local/archive_restore.conf` without a restart
   (`POST .../configs/conf-archive_restore/_reload`, password prompted).
+- **Ready for Splunkbase.** The README is rewritten as the user guide and Splunkbase listing
+  (features, compatibility, settings, permissions, statuses, troubleshooting, uninstall,
+  support); development notes and the manual end-to-end checklist moved to
+  `docs/DEVELOPMENT.md`. The app ships an `app.manifest` (standalone deployment, MIT). `make
+  package-list` shows what the package would contain, `make bump V=X.Y.Z` sets the version in
+  `app.conf` and `app.manifest` at once, and `make release` builds the upload only from a
+  committed tree after `make check` and `make appinspect`. Tests keep the version and app id
+  the same in both files. The release steps are in `docs/RELEASE.md`.
 
 ### Changed
 

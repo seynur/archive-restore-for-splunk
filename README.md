@@ -1,71 +1,129 @@
 # Archive Restore for Splunk
 
-A Splunk app that restores **frozen (archived) buckets** from a mounted archive into an
-index's `thaweddb`, for the indexes and dates you choose. You can drive it from dashboards
-and search commands, or from a command line on the instance. Both use the same code, the same
-lock and the same audit log.
+Restore **frozen (archived) Splunk buckets** from a mounted archive back into an index's
+`thaweddb`, for the indexes and dates you choose, and make the data searchable again **without
+a Splunk restart**. Preview every restore and delete before it runs, remove thawed data when you
+are done, and review who restored or deleted what.
 
-It reads the layout that `coldToFrozenDir` and Seynur's `org_frozen_app` write:
+You can work from dashboards, from search commands, or from a command line on the instance.
+All three use the same code, the same lock and the same audit log.
+
+## Features
+
+- **Restore by index and time range.** Pick one or more indexes and a time range. Every
+  archived bucket that overlaps the range is copied, integrity-checked, rebuilt and moved into
+  `thaweddb` in one rename.
+- **Preview first.** A preview lists what a restore or delete would do to each bucket and
+  changes nothing. On the dashboards a real run must be chosen explicitly each time.
+- **Safe to run again.** Buckets that are already thawed are skipped, so overlapping ranges
+  restore only what is new.
+- **Remove thawed data** one bucket at a time, or every thawed bucket in a time range.
+- **Integrity check.** With Splunk's data integrity on, each bucket passes
+  `splunk check-integrity` before it is rebuilt. Buckets without hash files are restored and
+  clearly marked as unverified.
+- **Guard rails.** Caps per run (bucket count and bytes), a free-space check that keeps
+  `minFreeSpace`, one run at a time, bucket ID conflict detection, and a refusal to run
+  anywhere but a standalone indexer.
+- **Audit trail.** Every action, from the UI or the CLI, is logged with the user to
+  `archive_restore.log` (`index=_internal`) and shown in the History dashboard.
+- **No restart and no index refresh.** Splunk picks up a thawed bucket once it is in place,
+  and drops it once it is deleted.
+
+## Requirements and compatibility
+
+| | |
+|---|---|
+| Splunk platform | Splunk Enterprise 9.x. Verified on 9.4 and 9.4.8. |
+| Deployment | One instance that has the indexes: a standalone server, or an all-in-one restore box that can read the archive path. |
+| Operating system | Linux. The app uses POSIX file locks; Windows is not supported. |
+| Python | The Python 3 bundled with Splunk. No other dependency; the Splunk SDK for Python is included. |
+| Archive | A file system path mounted on the instance and readable by the `splunk` OS user (local disk, NFS, SMB and similar). |
+
+**Not supported:** Splunk Cloud (the app starts processes and writes to index storage),
+indexer clusters, and object-store archives (S3, GCS, Azure Blob). A restore is refused on an
+indexer cluster peer (thawed buckets are never replicated), a search head (search head cluster
+members too) or a cluster manager.
+
+### Archive layout
+
+The app reads the layout that `coldToFrozenDir` writes, one directory per index:
 
 ```text
 <archive_root>/<index>/<bucket>/rawdata/journal.<ext>
     (+ rawdata/l1Hashes_<id>_<guid>.dat and l2Hash_<id>_<guid>.dat when data integrity is on)
 ```
 
-The design is documented in [SPEC-001](docs/specs/SPEC-001-archive-restore.md),
-[ADR 0001](docs/adr/0001-sync-custom-commands.md) (synchronous search commands) and
-[ADR 0002](docs/adr/0002-cli-inside-the-app.md) (CLI).
-
-## Scope
-
-- **Splunk Enterprise, one instance.** This can be a standalone server or an all-in-one
-  restore box that can read the archive path. Each index you restore must exist on that
-  instance under the same name.
-- **Not supported:** Splunk Cloud (the app starts processes and writes to index storage),
-  indexer clusters, and S3/GCS archives. A restore is refused on an indexer cluster peer
-  (thawed buckets are never replicated), a search head (search head cluster members too) or a
-  cluster manager.
+`<bucket>` is Splunk's own name, `db_<newest>_<oldest>_<id>[_<guid>]` or `rb_...`. Each index
+you restore must exist on the instance under the same name.
 
 ## Install
 
-1. Install `archive_restore-<version>.tgz` from Splunkbase or from `make package`, then restart
-   Splunk.
-2. Create `$SPLUNK_HOME/etc/apps/archive_restore/local/archive_restore.conf`:
+1. Install the app from Splunkbase (*Apps > Find More Apps*), or upload
+   `archive_restore-<version>.tgz` under *Apps > Manage Apps > Install app from file*.
+   Restart Splunk when asked.
+2. Set the archive path. Create `$SPLUNK_HOME/etc/apps/archive_restore/local/archive_restore.conf`:
 
    ```ini
    [settings]
    archive_root = /mnt/frozen_archive
    ```
 
-   Every setting and its default is in `README/archive_restore.conf.spec`. That covers the
-   caps, timeouts, `space_factor` and `check_integrity`.
-
-   A later edit of `local/archive_restore.conf` takes effect for the dashboards and search
-   commands only after splunkd reloads that file, or after a restart. Until then they keep the
-   old values. To reload without a restart (verified on 9.4.8), as an admin:
-
-   ```bash
-   curl -k -u admin -X POST \
-     https://localhost:8089/servicesNS/nobody/archive_restore/configs/conf-archive_restore/_reload
-   ```
-
-   `-u admin` with no password makes curl ask for it, so it stays out of the shell history.
-   The CLI reads the file with `splunk btool` and sees the change at once.
-3. Give the `archive_restore_admin` role to the restore operators. `admin` already has the
-   `archive_restore` capability. The role inherits index access from `user` and adds
-   `_internal` for the History view. If `user` cannot search the restored indexes, add them in
-   `local/authorize.conf`.
+3. Give the `archive_restore_admin` role to the people who restore (see
+   [Permissions](#permissions)).
 4. Make sure the `splunk` OS user can read `archive_root` and write each index's `thaweddb`.
+
+Open the app (*Archive Restore*) and start on the **Restore** dashboard.
+
+## Configure
+
+All settings are in the `[settings]` stanza of `local/archive_restore.conf`. The full reference
+ships with the app in `README/archive_restore.conf.spec`.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `archive_root` | (required) | Absolute path of the archive root. |
+| `max_buckets_per_run` | `200` | Most buckets one restore may restore. A larger selection is refused; narrow the time range. |
+| `max_bytes_per_run` | `536870912000` (500 GB) | Most archived bytes one restore may restore. |
+| `space_factor` | `5` | Free space needed on the `thaweddb` partition, as a multiple of the archived size (rebuilt buckets also hold index files). `server.conf [diskUsage] minFreeSpace` must still be left free on top. |
+| `rebuild_timeout` | `3600` | Seconds allowed for one `splunk rebuild`. |
+| `integrity_timeout` | `3600` | Seconds allowed for one `splunk check-integrity`. |
+| `check_integrity` | `true` | Check buckets that have Splunk's hash files before rebuilding them. |
+
+The command line reads the file at once. The dashboards and search commands see a change only
+after splunkd reloads the file, or after a restart. To reload without a restart, as an admin:
+
+```bash
+curl -k -u admin -X POST \
+  https://localhost:8089/servicesNS/nobody/archive_restore/configs/conf-archive_restore/_reload
+```
+
+`-u admin` without a password makes curl ask for it, so it stays out of the shell history.
+
+## Permissions
+
+| Role or capability | What it gives |
+|---|---|
+| `archive_restore` capability | Run restores and deletes. Checked by the search commands every time they run. |
+| `archive_restore_admin` role | The capability, the app and its views. Inherits `user` and adds `_internal` for the History dashboard. |
+| `admin` role | Already has the capability. |
+
+Only `admin` and `archive_restore_admin` can see the app and its commands. If the `user` role
+cannot search the indexes you restore, add them to `archive_restore_admin` in
+`local/authorize.conf`. The command line is not covered by Splunk roles (see
+[the command line](#use-the-command-line)).
 
 ## Use: dashboards
 
-| View | What it does |
+| Dashboard | What it does |
 |---|---|
-| **Restore** | Pick indexes, a time range and an *Action*, then **Submit**. *Preview* (the default) changes nothing: it lists the archived buckets in range (size, already thawed, conflicts, buckets without an `l2Hash` file as `no_l2hash`, and `invalid` archive entries with the reason) and, under *Preview results*, what a restore would do to each bucket (`would_restore`, `skipped`, `failed` with the reason). *Restore* runs the real restore; its table is titled *Restore results* and stays on screen. After every run the action goes back to *Preview*, so another **Submit** or a page reload never restores twice. Submitting *Restore* again with the same indexes and time range does nothing; change the selection, or reload the page. The archive overview shows bucket counts and time spans; choose *Show* under *Sizes* to also sum bytes, which reads every archived bucket. |
-| **Restored data** | Shows every thawed bucket of an index (`dbinspect`, all time), read again after each delete. To remove data, enter a bucket name, or `*` for every thawed bucket overlapping the time range (the time range is used only for `*`; this includes buckets thawed by hand; `*` is refused for all time), keep *Action: Preview* and **Submit** to see what would be deleted. Then choose *Delete* and **Submit**. The results table is titled with the mode that ran and stays on screen; the action then goes back to *Preview*. |
-| **History** | Lists every restore and delete, from the UI or the CLI, by user. *Failures and rejections* shows `failed` and `rejected` entries. *Warnings* shows `restored_unverified` (restored without an integrity check) and `invalid` (an archive entry that cannot be restored) entries. Each table shows time, user, index, bucket, status and reason. |
+| **Restore** | Pick indexes, a time range and an *Action*, then **Submit**. *Preview* (the default) changes nothing: it lists the archived buckets in range (size, already thawed, conflicts, buckets without hash files, and archive entries that cannot be restored, with the reason) and what a restore would do to each one. *Restore* runs the real restore. Its results stay on screen, and the action goes back to *Preview* after every run, so another **Submit** or a page reload never restores twice. The archive overview shows bucket counts and time spans; *Sizes: Show* also sums bytes, which reads every archived bucket. |
+| **Restored data** | Lists every thawed bucket of an index. To remove data, enter a bucket name, or `*` for every thawed bucket overlapping the time range (this includes buckets thawed by hand; `*` is refused for all time). Keep *Preview* and **Submit** to see what would be deleted, then choose *Delete* and **Submit**. |
+| **History** | Every restore and delete, from the UI or the CLI, with the user. *Failures and rejections* and *Warnings* (buckets restored without an integrity check, archive entries that cannot be restored) show time, user, index, bucket, status and reason. |
 
-The same commands work in the app's Search view:
+## Use: search commands
+
+The same work can be done from the app's Search view. The search time range selects the
+buckets.
 
 ```spl
 | archivelist                                         ``` summary of each archived index ```
@@ -78,11 +136,14 @@ The same commands work in the app's Search view:
 | archivedelete index=wineventlog bucket=db_1700000000_1690000000_12 confirm=t  ``` delete ```
 ```
 
-## Use: command line
+`archiverestore` and `archivedelete` need the `archive_restore` capability. `archivedelete`
+only previews unless `confirm=t`.
 
-Run the CLI on the instance **as the Splunk OS user**. Splunk access control does not apply
-here, so whoever can use that account can restore. Without `--yes`, `restore` and `delete`
-only show what they would do.
+## Use: the command line
+
+For scripted or very large restores, run the CLI on the instance **as the `splunk` OS user**.
+Splunk roles do not apply here: whoever can use that account can restore. Without `--yes`,
+`restore` and `delete` only show what they would do.
 
 ```bash
 cli() { "$SPLUNK_HOME/bin/splunk" cmd python3 \
@@ -98,155 +159,108 @@ cli delete --index wineventlog --bucket '*' --earliest 2024-01-01 --latest 2024-
 ```
 
 **Times** are epoch seconds or `YYYY-MM-DD`, optionally followed by `THH:MM[:SS]` or
-` HH:MM[:SS]`. Add a UTC offset (`+03:00`, `-0530`, `Z`) to give an exact instant, for example
-`--earliest 2024-01-01T00:00:00+03:00`. Without an offset the time is the server's local time.
-To use another zone, set `TZ` for the run:
+` HH:MM[:SS]`. Add a UTC offset (`+03:00`, `-0530`, `Z`) for an exact instant, for example
+`--earliest 2024-01-01T00:00:00+03:00`. Without one, the time is the server's local time; set
+`TZ` for the run to use another zone. `--earliest` defaults to 0 and `--latest` to now. A
+bucket is selected when its time span overlaps the range. `delete --bucket '*'` needs
+`--earliest`.
 
-```bash
-TZ=Europe/Istanbul "$SPLUNK_HOME/bin/splunk" cmd python3 \
-  "$SPLUNK_HOME/etc/apps/archive_restore/bin/archive_restore_cli.py" list --index wineventlog \
-  --earliest 2024-01-01 --latest 2024-02-01
-```
+`--json` prints one JSON object per line. Warnings (`warning:`, `note:`) go to stderr.
 
-If you leave `--earliest` out it is 0, and if you leave `--latest` out it is now. A bucket is
-selected when its time span overlaps the range. `delete --bucket '*'` needs `--earliest`: it is
-refused for all time.
-
-A restore prints a warning with the number of buckets restored without integrity
-verification (no `l2Hash` file); their rows have status `restored_unverified`. `list --index`
-and `restore` print a `warning:` line for each archive entry that cannot be restored (status
-or state `invalid`), and `restore` prints a `note:` for an index with nothing in the range
-(`no_buckets`). Neither changes the exit code.
-
-`--json` prints one JSON object per line.
-
-**Exit codes:**
-
-| Code | Meaning |
+| Exit code | Meaning |
 |---|---|
-| 0 | OK |
+| 0 | OK, including a range with nothing to restore |
 | 1 | Some buckets failed |
-| 2 | Rejected: usage, config, preflight, or another run in progress |
+| 2 | Rejected before any change: usage, configuration, preflight, or another run in progress |
 | 3 | Dry run only |
 
-The CLI reads settings and index paths with `splunk btool`. It refuses to run as any user
-other than the owner of the index's `thaweddb`, so it cannot leave root-owned buckets behind.
+The CLI reads settings and index paths with `splunk btool`, and refuses to run as any user
+other than the owner of the index's `thaweddb`, so it never leaves root-owned buckets behind.
 
 ## How a restore works
 
-A restore works through each bucket in turn:
+Before anything changes, a restore takes the run lock and checks the instance role, the caps
+and the free space. Then it works through each bucket in turn:
 
 1. Copy the bucket to `thaweddb/.archive_restore_staging/`.
-2. Run `splunk check-integrity` if the bucket has an `l2Hash_<id>_<guid>.dat` file and
-   `check_integrity` is on. Buckets without one are restored without the check.
+2. Run `splunk check-integrity` when the bucket has Splunk's hash file and `check_integrity`
+   is on.
 3. Run `splunk rebuild`.
-4. Atomically rename the bucket into `thaweddb/<bucket>`.
+4. Rename the bucket into `thaweddb/<bucket>` in one step.
 
-A bucket that fails is cleaned up and does not affect the others. Directories in the archive
-that look like buckets but cannot be restored are listed as `invalid` with the reason (`not a
-bucket name`, `newest < oldest`, `no rawdata journal`) and never restored. Splunk does not load
-a `newest < oldest` bucket. Other files, such as `notes.txt`, are ignored.
+A bucket that fails is cleaned up and does not stop the others. Each bucket gets one result:
 
-Restoring again skips buckets that are already thawed, matched by identity: a thawed `db_X`
-also covers an archived `rb_X`. A thawed bucket counts only if it was rebuilt (it has a
-`.tsidx` file). If something with the bucket's identity is there but is not a rebuilt bucket
-directory, that bucket fails and the entry is left for you to move away. A restore also
-removes what killed runs left in `thaweddb/.archive_restore_staging`.
-
-A dashboard may dispatch the same search more than once for one Submit. Copies of one Submit
-arrive within 5 seconds of each other: they wait for the first one and show its results
-(`replayed` in the log), however long it ran. The same request submitted again later is a new
-run: it runs for real, or is rejected as busy while the first still runs. A different request
-that arrives while one runs is rejected as busy.
-
-Splunk picks up a thawed bucket once it is renamed into place, and drops it once it is deleted.
-**No restart is needed** (verified on Splunk 9.4 and 9.4.8).
-
-**Safety limits:**
-- A run stops before it starts if it exceeds the bucket cap or the byte cap.
-- The free space required is size × `space_factor` (default 5), and what is left must stay
-  above `server.conf [diskUsage] minFreeSpace`. Only partitions that really get data are
-  checked, and not in a preview: a run that would only skip is never refused for space.
-- A bucket fails (the others go on) if it would reuse a bucket ID already in the index's
-  homePath, coldPath or thaweddb, or if two buckets to restore share an ID (then both fail).
-  Preview and `archivelist` show it as `conflict` with the same reason. Splunk keys buckets
-  by `id~guid`, and a name without a GUID (including `hot_v1_<id>`) has this instance's GUID,
-  read from `server/info` or `etc/instance.cfg`. Another indexer's bucket with the same id is
-  not a conflict. GUIDs compare in any case.
-- Restored `rb_` buckets keep their name; Splunk 9.4.8 searches them like `db_` buckets.
-- A run is rejected if a thaweddb and `archive_root` overlap.
-- Only one restore or delete runs at a time. The UI and the CLI share the same file lock.
-- `splunk` runs as argv only, with timeouts. Index names, bucket names and paths are
-  validated, and symlinks are never followed.
-
-Every action is written to `$SPLUNK_HOME/var/log/splunk/archive_restore.log` and lands in
-`index=_internal`.
-
-## Development
-
-```bash
-python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
-make check        # ruff check + ruff format --check + pytest
-make package      # dist/archive_restore-<version>.tgz (the archive_restore/ folder)
-make appinspect   # package + splunk-appinspect --mode precert
-make vendor       # re-vendor splunklib (pinned splunk-sdk)
-```
-
-The repo has two parts. Only the `archive_restore/` folder ships, so the tests and docs stay
-out of the package.
-
-`archive_restore/bin/archive_restore/` holds the logic:
-
-| Module | Role |
+| Status | Meaning |
 |---|---|
-| `buckets`, `config`, `ops`, `log` | No Splunk SDK or REST. Tested with temporary archive trees and a stub `splunk` binary. |
-| `actions` | The list, restore and delete flows. Both front ends call these. |
-| `splunk_ctx` | Talks to splunkd over REST, for the search commands. |
-| `local_ctx` | Reads settings and index paths with `splunk btool`, for the CLI. |
+| `restored` | Copied, checked, rebuilt and in place. |
+| `restored_unverified` | Restored, but it has no hash file, so it was not integrity-checked. |
+| `skipped` | Already thawed (matched by bucket identity, so `db_` and `rb_` copies count as one). |
+| `failed` | This bucket failed; `reason` gives Splunk's own words. The others go on. |
+| `invalid` | An archive entry that looks like a bucket but cannot be restored (bad name, newest < oldest, no journal). Never restored. |
+| `no_buckets` | Nothing archived for that index in the time range. |
+| `would_restore`, `would_delete` | Preview only. |
 
-The `bin/archive*.py` commands and `bin/archive_restore_cli.py` are thin wrappers.
+A bucket fails on its own, without stopping the run, when:
 
-## Manual end-to-end checklist (Splunk 9.x container)
+- something with its identity is in `thaweddb` but is not a rebuilt bucket (shown as
+  `conflict` in the preview; move that entry away);
+- its bucket ID is already used in the index's hot, warm, cold or thawed buckets, or another
+  bucket in the selection has the same ID. Splunk needs bucket IDs to be unique in an index
+  and would disable one of the two at its next restart.
 
-1. Create the index `restore_test` and ingest events with a known `_time`. Set
-   `coldToFrozenDir = <archive_root>/restore_test`, then roll and freeze its buckets.
-2. Log in as a user without the role. The app and its commands are not visible.
-3. Log in as `archive_restore_admin` and **Submit** a preview only. `archive_restore.log` must
-   show no restore. Then choose *Restore* and **Submit**. `index=restore_test` should return
-   the events in that range.
-4. Restore the same range again with a second **Submit**. Every row should be `skipped`, and
-   the log should show a run, not `replayed`.
-5. Start two restores at the same time, one from the UI and one from the CLI. The second should
-   be rejected with "in progress".
-6. Corrupt a journal. That bucket should be `failed`, the others restored, and no staging
-   directory left behind.
-7. On Restored data, enter `*`, keep *Preview* and **Submit**: every thawed bucket in range
-   is `would_delete`. Choose *Delete* and **Submit**. The data should disappear from search.
-   History should show each action with its user (`cli:<os user>` for the CLI).
-8. Put `db_<oldest>_<newest>_9` (newest < oldest), `db_bad_name` and a bucket directory without
-   `rawdata/journal*` into the archive, plus a `notes.txt`. Restore *Preview* should list the
-   first three as `invalid` with the reason. Selection should count them under `invalid`, not
-   `buckets`. `notes.txt` should not be counted. The CLI should print a `warning:` line for
-   each.
+Thawed buckets stay until you delete them; Splunk does not freeze them again.
 
-Simple XML run-time behaviour (not covered by the unit tests, which check structure only):
+## Safety
 
-9. After **Submit**, `_audit` shows each `archiverestore` / `archivedelete` search. Repeated
-   copies may still appear. Whatever copy the screen shows must be the real result: never
-   `not_found` after a delete, never "in progress" after a restore. `archive_restore.log`
-   should show one run plus `replayed` lines.
-10. *Restore* then **Submit**: the radio returns to *Preview* when the run ends, and the
-    *Restore results* table stays on screen. Reloading the page, or opening a URL with
-    `form.action=restore`, restores nothing. Repeat on Restored data with *Delete*
-    (*Delete results*, `form.action=delete`).
-11. After a restore, change the index, keep *Preview* and **Submit**. Only a preview runs (check
-    the log). The router sets `run_go` last, so no run starts with the old mode.
-12. Restored data, default *last 7 days*: a bucket thawed months ago is listed. After a delete
-    the list is read again and the bucket is gone. This depends on how soon `dbinspect` stops
-    reporting a removed thawed bucket.
-13. Time range *All time*: the run router turns it into 0 to now. A restore runs over every
-    bucket, and `bucket=*` is refused.
+- **The archive is never modified.** Data is written only inside an index's `thaweddb`. A run
+  is refused if a `thaweddb` and `archive_root` overlap.
+- **Fail closed.** A run is refused before any change when the instance is not a standalone
+  indexer, the user lacks the capability, the configuration is invalid, an index does not
+  exist, a cap is exceeded, or the free space would drop below `minFreeSpace`.
+- **One run at a time.** The UI and the CLI share one lock. A dashboard search dispatched more
+  than once for one **Submit** runs once; every copy shows the same result.
+- **Processes are started safely.** `splunk` runs without a shell and with a timeout. Index
+  names, bucket names and paths are validated, and symlinks are never followed.
+- **No restart and no index refresh.** The app never restarts Splunk or calls refresh
+  endpoints.
+
+## Troubleshooting
+
+Look in `index=_internal source=*archive_restore.log` or the **History** dashboard first: every
+refusal and failure is logged with its reason.
+
+| Message or symptom | What to do |
+|---|---|
+| `the 'archive_restore' capability is required` | Give the user the `archive_restore_admin` role. |
+| `this instance is a search head / cluster peer / cluster manager ...` | Run the app on the standalone indexer that holds the indexes. Indexer clusters are not supported. |
+| `another archive restore or delete is in progress` | Wait for the other run to finish (History shows it). The lock is released automatically, even when a run is killed. |
+| `N buckets to restore, max_buckets_per_run is ...` (or bytes) | Narrow the time range, or raise the cap in `local/archive_restore.conf`. |
+| `need ~N bytes free ... plus minFreeSpace ...` | Free space on the `thaweddb` partition, or restore a shorter range. |
+| `index X does not exist on this instance` | Create the index (same name as the archive directory) before restoring. |
+| A bucket shows `conflict`, or fails with `bucket ID ... is already used by ...` | The reason names the entry it clashes with. Move that entry away, or leave the bucket out. |
+| `restored_unverified` | The bucket was archived without Splunk's data integrity hashes. Its data is restored but could not be verified. |
+| Settings changes do not show on the dashboards | Reload the configuration (see [Configure](#configure)) or restart Splunk. |
+| Restored events do not show up in search | Check that your role can search the index and that the search time range covers the bucket. |
+| CLI: `run as the user that owns ...` | Run the CLI as the `splunk` OS user that owns `thaweddb`. |
+
+## Uninstall
+
+Delete the thawed data you no longer need first (Restored data dashboard or `cli delete`), then
+remove the app under *Apps > Manage Apps*, or delete `$SPLUNK_HOME/etc/apps/archive_restore`
+and restart Splunk. Buckets left in `thaweddb` stay searchable until you remove them.
+
+## Support
+
+Archive Restore for Splunk is developed by Seynur. Report issues and ask questions at
+<https://github.com/seynur/archive-restore-for-splunk/issues>. Please include your Splunk
+version and the matching lines from `archive_restore.log`.
+
+## Release notes
+
+See [CHANGELOG.md](https://github.com/seynur/archive-restore-for-splunk/blob/main/CHANGELOG.md).
+For development, tests and the design documents, see
+[docs/DEVELOPMENT.md](https://github.com/seynur/archive-restore-for-splunk/blob/main/docs/DEVELOPMENT.md).
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+MIT. See [LICENSE](https://github.com/seynur/archive-restore-for-splunk/blob/main/LICENSE).
