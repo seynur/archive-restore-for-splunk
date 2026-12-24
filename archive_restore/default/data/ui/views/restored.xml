@@ -1,74 +1,121 @@
 <form version="1.1" theme="light">
   <label>Restored data</label>
-  <description>Thawed buckets of an index. To remove one, enter its bucket name (or * for every thawed bucket overlapping the time range), tick the confirmation and Submit. This removes any thawed bucket of the index, including ones thawed by hand. The archive is never touched.</description>
+  <description>Choose an index, a bucket name (or * for every thawed bucket overlapping the time range; * is refused for all time) and an action, then press Submit: Preview shows what would be deleted and changes nothing, while Delete removes those thawed buckets, including ones thawed by hand. After a delete the action goes back to Preview, so pressing Submit again or reloading the page never deletes a second time; the archive is never touched.</description>
+  <init>
+    <!-- Nothing deletes on page load, whatever the URL carries: the action needs a Submit. -->
+    <unset token="action"></unset>
+    <set token="form.action">preview</set>
+    <set token="thawed_rev">0</set>
+  </init>
   <fieldset submitButton="true" autoRun="false">
     <input type="dropdown" token="index" searchWhenChanged="false">
       <label>Index</label>
       <fieldForLabel>index</fieldForLabel>
       <fieldForValue>index</fieldForValue>
       <search>
-        <query>| archivelist | fields index</query>
+        <query>| archivelist names_only=t</query>
       </search>
     </input>
     <input type="time" token="tr" searchWhenChanged="false">
-      <label>Time range</label>
+      <label>Time range (narrows bucket=* only)</label>
       <default>
-        <earliest>0</earliest>
-        <latest></latest>
+        <earliest>-7d@d</earliest>
+        <latest>now</latest>
       </default>
     </input>
     <input type="text" token="bucket" searchWhenChanged="false">
       <label>Bucket to delete (name, or * for all in range)</label>
     </input>
-    <input type="checkbox" token="confirm_delete" searchWhenChanged="false">
-      <label>Delete</label>
-      <choice value="yes">Delete the thawed buckets listed below</choice>
+    <input type="radio" token="action" searchWhenChanged="false">
+      <label>Action</label>
+      <choice value="preview">Preview – show what would be deleted, change nothing</choice>
+      <choice value="delete">Delete – remove the listed thawed buckets</choice>
+      <default>preview</default>
     </input>
   </fieldset>
+  <!--
+    Run router, as on the Restore dashboard. It runs on Submit (it uses every submitted input)
+    and hands the results search one consistent set of run_* tokens: confirm=t only when the
+    action is exactly "delete". run_go is unset first and set last, so the results search
+    starts with all run_* tokens of this Submit. The time range is resolved here to epoch
+    seconds (all time: 0, which archivedelete refuses for *), so every copy of the results
+    search that Splunk may dispatch carries the same range and counts as one request.
+  -->
+  <search id="run">
+    <query>| makeresults
+| addinfo
+| eval idx=$index|s$, bucket=$bucket|s$, confirm=if($action|s$=="delete", "t", "f"), title=if(confirm=="t", "Delete results (real run: buckets removed from thaweddb)", "Delete preview (dry run: nothing was deleted)"), e=floor(info_min_time), l=if(match(tostring(info_max_time), "^[0-9.]+$$"), ceil(info_max_time), now())
+| table idx bucket confirm title e l</query>
+    <earliest>$tr.earliest$</earliest>
+    <latest>$tr.latest$</latest>
+    <done>
+      <unset token="run_go"></unset>
+      <set token="run_confirm">$result.confirm$</set>
+      <set token="run_title">$result.title$</set>
+      <set token="run_index">$result.idx$</set>
+      <set token="run_bucket">$result.bucket$</set>
+      <set token="run_earliest">$result.e$</set>
+      <set token="run_latest">$result.l$</set>
+      <set token="run_go">1</set>
+    </done>
+  </search>
   <row depends="$index$">
     <panel>
-      <title>Thawed buckets</title>
+      <title>Thawed buckets (all time)</title>
+      <html>
+        <p>Every thawed bucket of the index, whatever the time range. The time range only narrows <b>*</b> to the thawed buckets it overlaps. The list is read again after each delete.</p>
+      </html>
       <table>
         <search>
+          <!-- thawed_rev changes after every delete run, so the list is read again -->
           <query>| dbinspect index=$index|s$
 | search state=thawed
-| eval earliest=strftime(startEpoch, "%F %T"), latest=strftime(endEpoch, "%F %T")
+| eval earliest=strftime(startEpoch, "%F %T"), latest=strftime(endEpoch, "%F %T"), list_rev=$thawed_rev|s$
 | table index path earliest latest eventCount sizeOnDiskMB</query>
-          <earliest>$tr.earliest$</earliest>
-          <latest>$tr.latest$</latest>
+          <earliest>0</earliest>
         </search>
         <option name="count">20</option>
       </table>
     </panel>
   </row>
-  <row depends="$confirm_delete$">
+  <!--
+    Visible while run_go is set, which nothing unsets after a run: the table of the last run
+    stays on screen. Its title says which mode ran.
+  -->
+  <row depends="$run_go$">
     <panel>
-      <title>Delete results</title>
+      <title>$run_title$</title>
       <table>
         <!-- depends on the search itself: a hidden row alone does not stop its search running -->
-        <search depends="$confirm_delete$,$bucket$">
-          <query>| archivedelete index=$index|s$ bucket=$bucket|s$ | table index bucket status reason</query>
-          <earliest>$tr.earliest$</earliest>
-          <latest>$tr.latest$</latest>
+        <search depends="$run_go$">
+          <query>| archivedelete index=$run_index|s$ bucket=$run_bucket|s$ confirm=$run_confirm$
+| table index bucket status reason</query>
+          <earliest>$run_earliest$</earliest>
+          <latest>$run_latest$</latest>
+          <!--
+            The radio goes back to Preview (form.action only; the submitted action is left as it
+            was, so this run's results are not replaced) and the thawed list is read again.
+          -->
           <done>
-            <unset token="confirm_delete"></unset>
-            <unset token="form.confirm_delete"></unset>
+            <set token="form.action">preview</set>
+            <set token="thawed_rev">$job.sid$</set>
           </done>
           <error>
-            <unset token="confirm_delete"></unset>
-            <unset token="form.confirm_delete"></unset>
+            <set token="form.action">preview</set>
+            <set token="thawed_rev">$job.sid$</set>
           </error>
           <fail>
-            <unset token="confirm_delete"></unset>
-            <unset token="form.confirm_delete"></unset>
+            <set token="form.action">preview</set>
+            <set token="thawed_rev">$job.sid$</set>
           </fail>
           <cancelled>
-            <unset token="confirm_delete"></unset>
-            <unset token="form.confirm_delete"></unset>
+            <set token="form.action">preview</set>
+            <set token="thawed_rev">$job.sid$</set>
           </cancelled>
         </search>
+        <option name="count">50</option>
         <format type="color" field="status">
-          <colorPalette type="map">{"deleted":#53A051,"not_found":#708794,"failed":#DC4E41}</colorPalette>
+          <colorPalette type="map">{"deleted":#53A051,"would_delete":#F8BE34,"not_found":#708794,"failed":#DC4E41}</colorPalette>
         </format>
       </table>
     </panel>

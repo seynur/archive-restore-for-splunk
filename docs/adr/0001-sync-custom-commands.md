@@ -14,8 +14,10 @@ input in the background.
 - **(a) Synchronous generating commands** (`archivelist`, `archiverestore`, `archivedelete`),
   bounded by `max_buckets_per_run`, `max_bytes_per_run` and per-process timeouts, serialized by
   a file lock. Results are the command's output rows; history comes from `_internal`.
-- **Classic Simple XML** forms with no custom JS. Restores need an explicit confirmation
-  checkbox that unsets itself after each run; restores are idempotent as a second guard.
+- **Classic Simple XML** forms with no custom JS. A restore or delete needs the *Restore* or
+  *Delete* action chosen explicitly (default *Preview*), and the action returns to *Preview*
+  after each run. Copies of one request that Splunk may dispatch more than once run once
+  (SPEC-001, One run per request). Restores are idempotent as a second guard.
 - **No restart and no index refresh.** Splunk's docs list a restart (or the
   `rebuild-metadata-and-manifests` call) after a thaw. On Splunk 9.4 e2e, thawed buckets were
   searchable after `rebuild` + rename, and deleted ones disappeared, without either. The REST call
@@ -31,6 +33,8 @@ input in the background.
 
 - A large restore occupies a search slot until it ends; caps keep it bounded. If restores of
   hundreds of buckets become routine, revisit (c).
-- Search-job cancellation can kill the command mid-bucket; the staging directory is left
-  behind and cleaned on the next run of that bucket (it never appears under a real bucket name).
-- Single instance only. Clusters need per-peer thawing and are out of scope.
+- Search-job cancellation can kill the command mid-bucket. The running `splunk` process group
+  is killed and the bucket's staging directory removed; anything a hard kill leaves in staging
+  is removed at the start of the next restore (it never appears under a real bucket name).
+- Single instance only. Indexer clusters are not supported: a restore is refused on a cluster
+  peer, a search head or a cluster manager.

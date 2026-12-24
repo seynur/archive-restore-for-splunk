@@ -14,7 +14,8 @@ max_bytes_per_run = <positive integer>
 
 space_factor = <number >= 1>
 * Free space on the thaweddb volume must be at least (archived bytes x space_factor),
-  because rebuilt buckets also hold index files (often 3-5x a zstd journal).
+  because rebuilt buckets also hold index files (often 3-5x a zstd journal), plus
+  server.conf [diskUsage] minFreeSpace, so the restore never stops indexing on that volume.
 * Default: 5
 
 rebuild_timeout = <positive integer>
@@ -26,5 +27,9 @@ integrity_timeout = <positive integer>
 * Default: 3600
 
 check_integrity = <boolean>
-* Run "splunk check-integrity" on buckets that carry rawdata/l2hash before rebuilding.
+* Run "splunk check-integrity" before rebuilding, on buckets whose rawdata holds Splunk's
+  data-integrity hash file (l2Hash_<id>_<guid>.dat). Buckets without one are still restored,
+  but never silently: their result row has status restored_unverified and reason
+  "no l2Hash file; integrity not verified", logged at WARNING. When false, no bucket is
+  checked and none is marked.
 * Default: true
